@@ -117,6 +117,9 @@ header[data-testid="stHeader"]{background:transparent!important;visibility:visib
 [data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{visibility:visible!important;display:flex!important}
 
 /* Enterprise Carbon Theme */
+header[data-testid="stHeader"],[data-testid="stToolbar"]{pointer-events:none!important}
+[data-testid="stHeader"] button,[data-testid="stToolbar"] button{pointer-events:auto!important}
+.st-key-top_right_logout_btn{position:relative;z-index:1000000}
 .st-key-top_right_logout_btn,.st-key-top_right_logout_btn .stButton{display:flex;justify-content:flex-end;width:100%}
 .st-key-top_right_logout_btn button{background:#16a34a!important;border:1px solid #22c55e!important;color:#f8fafc!important;width:auto!important;min-height:30px;padding:5px 12px!important;border-radius:7px}
 .st-key-top_right_logout_btn button:hover{background:#15803d!important;border-color:#4ade80!important}
