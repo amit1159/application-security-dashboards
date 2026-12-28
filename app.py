@@ -117,6 +117,9 @@ header[data-testid="stHeader"]{background:transparent!important;visibility:visib
 [data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{visibility:visible!important;display:flex!important}
 
 /* Enterprise Carbon Theme */
+.st-key-top_right_logout_btn,.st-key-top_right_logout_btn .stButton{display:flex;justify-content:flex-end;width:100%}
+.st-key-top_right_logout_btn button{background:#16a34a!important;border:1px solid #22c55e!important;color:#f8fafc!important;width:auto!important;min-height:30px;padding:5px 12px!important;border-radius:7px}
+.st-key-top_right_logout_btn button:hover{background:#15803d!important;border-color:#4ade80!important}
 .stApp{background:#090d16;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,sans-serif}
 .block-container{padding:1.15rem 2.1rem 2.4rem;max-width:1580px}
 section[data-testid="stSidebar"]{background:#0c111d;border-right:1px solid #1f2937}
@@ -456,9 +459,7 @@ with top_left:
         unsafe_allow_html=True,
     )
 with top_right:
-    st.markdown('<div class="logout-slot">', unsafe_allow_html=True)
     render_logout_button(top_right, key="top_right_logout_btn")
-    st.markdown('</div>', unsafe_allow_html=True)
 
 # ---------- ALL JOBS ----------
 if page == "All Jobs":
@@ -842,7 +843,7 @@ elif page == "AI Analysis":
     import json as _json
     import urllib.request as _req
 
-    db_path = "/opt/jenkins-sqlite/dbs/dfos-security.db"
+    db_path = sel.get("db_path") or "/opt/jenkins-sqlite/dbs/dfos-security.db"
     _sel = build_by_key.get(selected_build_key, {}) if "build_by_key" in globals() else {}
     _job = selected_job if "selected_job" in globals() else _sel.get("build_name")
     _build_id = _sel.get("id") or _sel.get("build_id")
@@ -1454,110 +1455,8 @@ st.markdown(
 )
 
 
-st.markdown(
-    """
-    <style>
-      .logout-slot {
-        display: flex;
-        justify-content: flex-end;
-        align-items: center;
-      }
-      .st-key-top_right_logout_btn button,
-      button[kind="secondary"]:has(p:only-child) {
-        background: #16a34a !important;
-        border: 1px solid #22c55e !important;
-        color: #f8fafc !important;
-        font-weight: 600 !important;
-        font-size: 12px !important;
-        line-height: 1.1 !important;
-        padding: 5px 12px !important;
-        min-height: 30px !important;
-        height: 30px !important;
-        width: auto !important;
-        border-radius: 7px !important;
-      }
-      .st-key-top_right_logout_btn button:hover {
-        background: #15803d !important;
-        border-color: #4ade80 !important;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
 
-st.markdown(
-    """
-    <style>
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
-        align-items: flex-start !important;
-      }
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
-        display: flex !important;
-        justify-content: flex-end !important;
-        padding-right: 0 !important;
-      }
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
-        gap: 14px !important;
-        column-gap: 14px !important;
-        align-items: flex-start !important;
-      }
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
-        display: flex !important;
-        justify-content: flex-end !important;
-        padding-right: 0 !important;
-      }
-      .logout-slot {
-        display: flex;
-        justify-content: flex-end;
-        width: 100%;
-        margin-right: 0 !important;
-        padding-left: 6px;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-
-st.markdown(
-    """
-    <style>
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
-        gap: 16px !important;
-        column-gap: 16px !important;
-        align-items: flex-start !important;
-      }
-      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
-        display: flex !important;
-        justify-content: flex-end !important;
-        padding-right: 0 !important;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-
-st.markdown(
-    """
-    <style>
-      .st-key-top_right_logout_btn {
-        display: flex !important;
-        justify-content: flex-end !important;
-        width: 100% !important;
-      }
-      .st-key-top_right_logout_btn button {
-        transform: translateX(36px) !important;
-      }
-      .logout-slot {
-        overflow: visible !important;
-        margin-right: 0 !important;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
 
 st.markdown(
@@ -1619,6 +1518,57 @@ st.markdown(
         grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) !important;
         gap: 10px !important;
         width: 100% !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+st.markdown(
+    """
+    <style>
+      /* DFOS_LOGOUT_COMPACT_GREEN */
+      header[data-testid="stHeader"] {
+        background: transparent !important;
+        pointer-events: none !important;
+      }
+      header[data-testid="stHeader"] [data-testid="stToolbar"] {
+        pointer-events: auto !important;
+      }
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) {
+        display: flex !important;
+        justify-content: flex-end !important;
+        align-items: flex-start !important;
+      }
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) > div,
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) [data-testid="stElementContainer"],
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) [data-testid="stButton"],
+      [data-testid="stAppViewContainer"] [class*="st-key-top_right_logout_btn"] {
+        width: auto !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
+        pointer-events: auto !important;
+      }
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) button,
+      [data-testid="stAppViewContainer"] [class*="st-key-top_right_logout_btn"] button,
+      [data-testid="stAppViewContainer"] [class*="st-key-top_right_logout_btn"] [data-testid="stBaseButton-secondary"] {
+        width: fit-content !important;
+        min-width: 96px !important;
+        padding: 0.42rem 1.05rem !important;
+        background: #16a34a !important;
+        background-color: #16a34a !important;
+        background-image: none !important;
+        border: 1px solid #22c55e !important;
+        border-radius: 10px !important;
+        color: #ffffff !important;
+        font-weight: 600 !important;
+        opacity: 1 !important;
+      }
+      div[data-testid="stColumn"]:has(#dfos-logout-anchor) button:hover,
+      [data-testid="stAppViewContainer"] [class*="st-key-top_right_logout_btn"] button:hover {
+        background: #15803d !important;
+        background-color: #15803d !important;
+        border-color: #4ade80 !important;
+        color: #ffffff !important;
       }
     </style>
     """,
