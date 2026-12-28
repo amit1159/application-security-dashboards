@@ -39,7 +39,7 @@ NAMES = {
     "trivy-sbom": "Trivy SBOM",
     "syft-sbom": "Syft SBOM",
 }
-PAGES = ["All Jobs", "Executive Overview", "Findings Triage", "AI Analysis", "SCA & SBOM", "Threat Intel", "Reports"]
+PAGES = ["All Jobs", "Executive Overview", "Findings Triage", "AI Analysis", "SCA & SBOM", "Threat Intel", "Reports", "User Management"]
 
 PSALM_FIX = {
     "255": "Validate & whitelist path (basename/realpath inside allowed dir); migrate PHPExcel to PhpSpreadsheet.",
@@ -64,6 +64,52 @@ def _clean_triage_df(df):
     return out[base + extra]
 
 st.set_page_config(page_title="DFOS Security Console", page_icon="🛡️", layout="wide")
+
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 0.75rem; padding-bottom: 0.75rem; }
+      [data-testid="stVerticalBlock"],
+      [data-testid="stHorizontalBlock"],
+      [data-testid="stHorizontalBlock"] > div {
+        gap: 0px !important;
+
+      [data-testid="stHorizontalBlock"] {
+        align-items: flex-start !important;
+      }
+      .panel {
+        height: auto !important;
+      }
+
+        row-gap: 0px !important;
+        column-gap: 0px !important;
+      }
+      .element-container,
+      [data-testid="stMarkdownContainer"],
+      [data-testid="stTable"],
+      [data-testid="stDataFrame"],
+      .panel {
+        margin: 0 !important;
+        margin-bottom: 0 !important;
+      }
+      .panel {
+        border-radius: 0 !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+from auth_gate import allowed_pages_for_user, render_logout_button, require_login
+from rbac_db import ALL_PAGES, delete_user, get_conn, upsert_user
+
+_auth_user = require_login()
+_role = _auth_user.get("role", "viewer")
+_can_edit = _role in {"editor", "admin"}
+_allowed_jobs = _auth_user.get("jobs") or []
+# render_logout_button() moved to top_right
+st.sidebar.caption(f"User: `{_auth_user['username']}` | Role: `{_role}`")
 
 st.markdown("""<style>
 #MainMenu,footer,[data-testid="stToolbarActions"],[data-testid="stDecoration"]{visibility:hidden;display:none}
@@ -330,7 +376,15 @@ if not jobs_map:
     st.error(f"No SQLite DBs in {SQLITE_DB_DIR} and no builds in {BUILDS}")
     st.stop()
 
+if "*" not in _allowed_jobs:
+    _allowed_set = {j.strip().lower() for j in _allowed_jobs}
+    jobs_map = {k: v for k, v in jobs_map.items() if str(k).strip().lower() in _allowed_set}
+
 job_names = list(jobs_map.keys())
+if not job_names:
+    st.error("No Jenkins jobs assigned to your account.")
+    st.stop()
+
 if st.session_state.get("selected_job") not in jobs_map:
     st.session_state["selected_job"] = job_names[0]
 
@@ -360,7 +414,15 @@ selected_build_key = st.sidebar.selectbox(
 if st.session_state.get("nav_page") not in PAGES:
     st.session_state["nav_page"] = "Executive Overview"
 
-page = st.sidebar.radio("Navigation", PAGES, key="nav_page", label_visibility="collapsed")
+
+_nav_pages = [p for p in PAGES if p in (_auth_user.get("pages") or PAGES)]
+if _role == "admin" and "User Management" not in _nav_pages:
+    _nav_pages.append("User Management")
+if _role != "admin":
+    _nav_pages = [p for p in _nav_pages if p != "User Management"]
+if not _nav_pages:
+    _nav_pages = ["Executive Overview"]
+page = st.sidebar.radio("Navigation", _nav_pages, key="nav_page", label_visibility="collapsed")
 st.sidebar.markdown(
     f'<div class="sidefoot">SOURCE: {"SQLite Unified DB" if use_sqlite else "Filesystem"}<br>'
     "ENGINE: LangGraph + Ollama<br>"
@@ -381,7 +443,7 @@ if st.session_state.get("sel_key") != sel_key:
 now = datetime.now(IST).strftime("%d %b %Y, %H:%M IST")
 db_label = f"{sel['db_stem']}.db" if use_sqlite else "filesystem"
 
-top_left, top_right = st.columns([3.4, 1.0])
+top_left, top_right = st.columns([3.6, 0.85])
 with top_left:
     st.markdown(
         f'<div class="ent-topbar">'
@@ -394,14 +456,9 @@ with top_left:
         unsafe_allow_html=True,
     )
 with top_right:
-    act1, act2 = st.columns(2)
-    if act1.button("Export", width="stretch", on_click=open_build, args=(selected_job, selected_build_key, "Reports")):
-        pass
-    if act2.button("Refresh", width="stretch"):
-        run_pipeline_cached.clear()
-        load_finding_ai_solutions_df.clear()
-        history_fs.clear()
-        st.rerun()
+    st.markdown('<div class="logout-slot">', unsafe_allow_html=True)
+    render_logout_button(top_right, key="top_right_logout_btn")
+    st.markdown('</div>', unsafe_allow_html=True)
 
 # ---------- ALL JOBS ----------
 if page == "All Jobs":
@@ -434,7 +491,6 @@ if page == "All Jobs":
         {
             "Build": f"#{b['build_number']}",
             "Status": b["status"],
-            "Branch": b.get("branch") or "-",
             "Total": b.get("total_findings", 0),
             "Critical": b.get("Critical", 0),
             "High": b.get("High", 0),
@@ -537,7 +593,17 @@ if page == "Executive Overview":
             unsafe_allow_html=True,
         )
         tmp_df = df.assign(scanner=df["tool"].map(lambda t: NAMES.get(t, t)))
-        scanners_order = tmp_df["scanner"].value_counts().index.tolist()
+        _all_tool_keys = [
+            "semgrep", "psalm", "gitleaks", "retire", "zap-dast", "epss-kev",
+            "trivy", "trivy-sbom", "trivy-sbom-cdx", "syft-sbom", "syft-sbom-cdx",
+        ]
+        _extra_names = [
+            NAMES.get(k, k) for k in (set(NAMES.keys()) | set(_all_tool_keys))
+        ]
+        _active_names = tmp_df["scanner"].value_counts().index.tolist()
+        scanners_order = _active_names + [
+            n for n in sorted(set(_extra_names)) if n not in _active_names
+        ]
         grid = pd.MultiIndex.from_product([scanners_order, SEV_ORDER], names=["scanner", "severity"])
         heat_df = (
             tmp_df.groupby(["scanner", "severity"]).size()
@@ -567,45 +633,44 @@ if page == "Executive Overview":
         st.markdown("</div>", unsafe_allow_html=True)
 
     r1, r2 = st.columns([1.05, 1.0])
-    with r1:
-        total_f = max(1, len(findings))
-        st.markdown(
-            '<div class="panel"><div class="panel-hdr"><span class="panel-title">Exploitability Funnel</span>'
-            '<span class="panel-sub">EPSS / KEV</span></div>'
-            f'<div class="funnel-row"><span class="funnel-lbl">Total Findings</span>'
-            f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:100%;background:#3b82f6"></div></div>'
-            f'<span class="funnel-num">{len(findings)}</span></div>'
-            f'<div class="funnel-row"><span class="funnel-lbl">With CVE ID</span>'
-            f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, cve_total*100/total_f):.1f}%;background:#6366f1"></div></div>'
-            f'<span class="funnel-num">{cve_total}</span></div>'
-            f'<div class="funnel-row"><span class="funnel-lbl">EPSS ≥ 20%</span>'
-            f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, high_epss*100/total_f):.1f}%;background:#f97316"></div></div>'
-            f'<span class="funnel-num">{high_epss}</span></div>'
-            f'<div class="funnel-row"><span class="funnel-lbl">CISA KEV</span>'
-            f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, max(3 if kev_total else 0, kev_total*100/total_f)):.1f}%;background:#ef4444"></div></div>'
-            f'<span class="funnel-num">{kev_total}</span></div></div>',
-            unsafe_allow_html=True,
-        )
-    with r2:
-        rows_html = ""
-        for s in status:
-            ok = s["result"].endswith("findings")
-            cnt_txt = s["result"].replace(" findings", "") if ok else s["result"]
-            bcls = "badge-ok" if ok else "badge-warn"
-            rows_html += (
-                f'<div class="ent-row"><span class="left">{escape(NAMES.get(s["tool"], s["tool"]))}</span>'
-                f'<span class="right"><span class="badge {bcls}">{escape(cnt_txt)}</span></span></div>'
+    if False:
+            total_f = max(1, len(findings))
+            st.markdown(
+                '<div class="panel"><div class="panel-hdr"><span class="panel-title">Exploitability Funnel</span>'
+                '<span class="panel-sub">EPSS / KEV</span></div>'
+                f'<div class="funnel-row"><span class="funnel-lbl">Total Findings</span>'
+                f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:100%;background:#3b82f6"></div></div>'
+                f'<span class="funnel-num">{len(findings)}</span></div>'
+                f'<div class="funnel-row"><span class="funnel-lbl">With CVE ID</span>'
+                f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, cve_total*100/total_f):.1f}%;background:#6366f1"></div></div>'
+                f'<span class="funnel-num">{cve_total}</span></div>'
+                f'<div class="funnel-row"><span class="funnel-lbl">EPSS ≥ 20%</span>'
+                f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, high_epss*100/total_f):.1f}%;background:#f97316"></div></div>'
+                f'<span class="funnel-num">{high_epss}</span></div>'
+                f'<div class="funnel-row"><span class="funnel-lbl">CISA KEV</span>'
+                f'<div class="funnel-bar-bg"><div class="funnel-bar" style="width:{min(100, max(3 if kev_total else 0, kev_total*100/total_f)):.1f}%;background:#ef4444"></div></div>'
+                f'<span class="funnel-num">{kev_total}</span></div></div>',
+                unsafe_allow_html=True,
             )
-        st.markdown(
-            '<div class="panel"><div class="panel-hdr"><span class="panel-title">Scanner Coverage</span>'
-            f'<span class="panel-sub">{len(status)} tools</span></div>'
-            f'{rows_html or "<div class=panel-sub>No scanners reported.</div>"}</div>',
-            unsafe_allow_html=True,
+    rows_html = ""
+    for s in status:
+        ok = s["result"].endswith("findings")
+        cnt_txt = s["result"].replace(" findings", "") if ok else s["result"]
+        bcls = "badge-ok" if ok else "badge-warn"
+        rows_html += (
+            f'<div class="ent-row"><span class="left">{escape(NAMES.get(s["tool"], s["tool"]))}</span>'
+            f'<span class="right"><span class="badge {bcls}">{escape(cnt_txt)}</span></span></div>'
         )
+    st.markdown(
+        '<div class="panel"><div class="panel-hdr"><span class="panel-title">Scanner Coverage</span>'
+        f'<span class="panel-sub">{len(status)} tools</span></div>'
+        f'<div class="cov-grid">{rows_html or "<div class=panel-sub>No scanners reported.</div>"}</div></div>',
+        unsafe_allow_html=True,
+    )
 
     left, right = st.columns([1.75, 1.0])
     with left:
-        if findings:
+        if False and findings:
             f = findings[0]
             rem_text = enrich_remediation(f)
             st.markdown(
@@ -623,53 +688,55 @@ if page == "Executive Overview":
                 f'</div></div></div>',
                 unsafe_allow_html=True,
             )
-            st.button(
-                f"Open Remediation Queue ({len(findings):,} findings)",
-                type="primary",
-                on_click=open_build,
-                args=(selected_job, selected_build_key, "Findings Triage"),
-            )
-    with right:
-        st.markdown(
-            '<div class="panel"><div class="panel-hdr"><span class="panel-title">AI Triage (Ollama)</span>'
-            f'<span class="panel-sub">{ai_sol_count} auto-solutions</span></div>',
-            unsafe_allow_html=True,
-        )
-        try:
-            model = st.selectbox("Model", sorted(models(), key=lambda m: not m.startswith("llama")))
-            if st.button("Run AI Triage", type="primary", disabled=not findings, width="stretch"):
-                with st.spinner("Running LangGraph + Ollama triage..."):
-                    st.session_state.summary = pipeline.invoke({"model": model, **invoke_args})["summary"]
-                run_pipeline_cached.clear()
-                load_finding_ai_solutions_df.clear()
-                st.rerun()
-        except Exception as e:
-            st.warning(f"Ollama unavailable: {type(e).__name__}")
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        if "summary" in st.session_state:
+            if False:
+                            st.button(
+                                f"Open Remediation Queue ({len(findings):,} findings)",
+                                type="primary",
+                                on_click=open_build,
+                                args=(selected_job, selected_build_key, "Findings Triage"),
+                            )
+    if False:
+        with right:
             st.markdown(
-                f'<div class="panel"><div class="tf-v">{escape(st.session_state.summary).replace(chr(10), "<br>")}</div></div>',
+                '<div class="panel"><div class="panel-hdr"><span class="panel-title">AI Triage (Ollama)</span>'
+                f'<span class="panel-sub">{ai_sol_count} auto-solutions</span></div>',
                 unsafe_allow_html=True,
             )
+            try:
+                model = st.selectbox("Model", sorted(models(), key=lambda m: not m.startswith("llama")))
+                if st.button("Run AI Triage", type="primary", disabled=(not findings) or (not _can_edit), width="stretch"):
+                    with st.spinner("Running LangGraph + Ollama triage..."):
+                        st.session_state.summary = pipeline.invoke({"model": model, **invoke_args})["summary"]
+                    run_pipeline_cached.clear()
+                    load_finding_ai_solutions_df.clear()
+                    st.rerun()
+            except Exception as e:
+                st.warning(f"Ollama unavailable: {type(e).__name__}")
+            st.markdown("</div>", unsafe_allow_html=True)
 
-        result = load_build_analysis(sel["db_path"], selected_job, int(build_no)) if use_sqlite and sel.get("db_path") else {}
-        if result:
-            df_ai = pd.DataFrame([
-                {"Field": "Root Cause", "Value": result.get("root_cause", "-")},
-                {"Field": "Security Impact", "Value": result.get("security_impact", "-")},
-                {"Field": "Recommendation", "Value": result.get("recommendation", "-")},
-                {"Field": "AI Priority", "Value": result.get("ai_priority", "-")},
-                {"Field": "Confidence", "Value": result.get("confidence", "-")},
-            ])
-            st.subheader("AI Security Analysis")
-            st.table(_clean_triage_df(df_ai))
+            if "summary" in st.session_state:
+                st.markdown(
+                    f'<div class="panel"><div class="tf-v">{escape(st.session_state.summary).replace(chr(10), "<br>")}</div></div>',
+                    unsafe_allow_html=True,
+                )
+
+            result = load_build_analysis(sel["db_path"], selected_job, int(build_no)) if use_sqlite and sel.get("db_path") else {}
+            if result:
+                df_ai = pd.DataFrame([
+                    {"Field": "Root Cause", "Value": result.get("root_cause", "-")},
+                    {"Field": "Security Impact", "Value": result.get("security_impact", "-")},
+                    {"Field": "Recommendation", "Value": result.get("recommendation", "-")},
+                    {"Field": "AI Priority", "Value": result.get("ai_priority", "-")},
+                    {"Field": "Confidence", "Value": result.get("confidence", "-")},
+                ])
+                st.subheader("AI Security Analysis")
+                st.table(_clean_triage_df(df_ai))
 
 # ---------- FINDINGS TRIAGE ----------
 elif page == "Findings Triage":
     analysis_obj = load_build_analysis(sel["db_path"], selected_job, int(build_no)) if use_sqlite and sel.get("db_path") else {}
     if analysis_obj:
-        with st.expander("AI Remediation Plan (Dev Action Summary)", expanded=True):
+        with st.expander("AI Remediation Plan", expanded=True):
             m1, m2 = st.columns([1, 3])
             m1.metric("AI Priority", analysis_obj.get("ai_priority", "High"))
             m2.markdown(f"**Root Cause:** {analysis_obj.get('root_cause', '-')}")
@@ -677,7 +744,13 @@ elif page == "Findings Triage":
             st.markdown(f"**Recommended Fix:** {analysis_obj.get('recommendation', '-')}")
 
     f1, f2, f3 = st.columns([1.2, 1.2, 1.8])
-    tools = f1.multiselect("Scanner", sorted(df.tool.unique()))
+    scanner_opts = sorted(
+        set(df["tool"].dropna().astype(str).unique().tolist())
+        | set(NAMES.keys())
+        | {"gitleaks", "retire", "zap-dast", "epss-kev", "psalm", "semgrep",
+           "trivy", "trivy-sbom", "trivy-sbom-cdx", "syft-sbom", "syft-sbom-cdx"}
+    )
+    tools = f1.multiselect("Scanner", scanner_opts)
     sevs = f2.multiselect("Severity", ORDER, default=ORDER)
     query = f3.text_input("Search CVE, rule, or file path", placeholder="e.g. CVE-2026, TaintedSql, PHPExcel")
     filtered = df[df.severity.isin(sevs or ORDER) & df.tool.isin(tools or df.tool.unique())]
@@ -750,17 +823,17 @@ elif page == "Findings Triage":
         }).items() if k in view_df.columns},
     )
 
-    if not view_df.empty:
-        export_cols = [
-            c for c in ["file_path", "line", "severity", "tool", "remediation", "ai_code_patch", "ai_verify_step", "cve"]
-            if c in view_df.columns
-        ]
-        st.download_button(
-            "Download Dev Remediation CSV",
-            view_df[export_cols].to_csv(index=False).encode("utf-8"),
-            f"{selected_job}_{build_no}_remediation.csv",
-            mime="text/csv",
-        )
+    # REMOVED_DEV_CSV_BTN: if not view_df.empty:
+    # REMOVED_DEV_CSV_BTN: export_cols = [
+    # REMOVED_DEV_CSV_BTN: c for c in ["file_path", "line", "severity", "tool", "remediation", "ai_code_patch", "ai_verify_step", "cve"]
+    # REMOVED_DEV_CSV_BTN: if c in view_df.columns
+    # REMOVED_DEV_CSV_BTN: ]
+    # REMOVED_DEV_CSV_BTN: st.download_button(
+    # REMOVED_DEV_CSV_BTN: "Download Dev Remediation CSV",
+    # REMOVED_DEV_CSV_BTN: view_df[export_cols].to_csv(index=False).encode("utf-8"),
+    # REMOVED_DEV_CSV_BTN: f"{selected_job}_{build_no}_remediation.csv",
+    # REMOVED_DEV_CSV_BTN: mime="text/csv",
+    # REMOVED_DEV_CSV_BTN: )
 
 # ---------- SCA & SBOM ----------
 elif page == "AI Analysis":
@@ -805,7 +878,7 @@ elif page == "AI Analysis":
         _tool_filter = c_tool.selectbox("Tool", tool_options, key="ai_tool_filter")
         _sev_scope = c_sev.selectbox("Severity", ["CRITICAL,HIGH", "ALL"], key="ai_sev_scope")
         _limit = c_limit.number_input("Max", min_value=1, max_value=50, value=10, step=1, key="ai_btn_limit")
-        _run = c_btn.button("Run AI Analysis for this Build", type="primary", width="stretch")
+        _run = c_btn.button("Run AI Analysis for this Build", type="primary", disabled=not _can_edit, width="stretch")
 
         state_key = f"ai_live_results::{int(_build_id)}::{_tool_filter}::{_sev_scope}::{_model}"
         if "ai_live_store" not in st.session_state:
@@ -897,7 +970,7 @@ elif page == "AI Analysis":
 
         live_rows = st.session_state["ai_live_store"].get(state_key, [])
         if not live_rows:
-            st.info("SQLite se findings fetch karke AI scan chalane ke liye 'Run AI Analysis for this Build' dabao.")
+            pass
         else:
             ai_df = pd.DataFrame(live_rows)
             m1, m2, m3 = st.columns(3)
@@ -1149,17 +1222,405 @@ elif page == "Threat Intel":
     )
 
 # ---------- REPORTS ----------
-else:
+elif page == "Reports":
+    import pandas as pd
+    _findings = locals().get("findings")
+    if _findings is None:
+        _findings = []
+    _df = locals().get("df")
+    if _df is None or not isinstance(_df, pd.DataFrame):
+        _df = pd.DataFrame(_findings)
+    _branch = (
+        locals().get("branch")
+        or (sel.get("branch") if isinstance(locals().get("sel"), dict) else None)
+        or "-"
+    )
+    _now = locals().get("now") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
     st.markdown("#### Export Security Artifacts")
-    table = df.to_html(index=False, escape=True)
+    table = _df.to_html(index=False, escape=True)
     safe_job = re.sub(r"[^a-zA-Z0-9._-]+", "_", selected_job)
     page_html = (
         f"<meta charset='utf-8'><h1>DFOS Security Report</h1>"
-        f"<p>Job: {escape(selected_job)} | Build #{build_no} | Branch: {escape(branch)} | {now}</p>"
+        f"<p>Job: {escape(selected_job)} | Build #{build_no} | Branch: {escape(str(_branch))} | {escape(str(_now))}</p>"
         f"<style>td,th{{border:1px solid #999;padding:4px}}</style>{table}"
     )
     a, b, c = st.columns(3)
     a.download_button("HTML Report", page_html, f"dfos-{safe_job}-b{build_no}.html", "text/html", width="stretch")
-    b.download_button("JSON Export", json.dumps(findings, indent=1), f"findings-{safe_job}-b{build_no}.json", "application/json", width="stretch")
-    safe = df.map(lambda v: "'" + v if isinstance(v, str) and re.match(r"[=+\-@]", v) else v)
+    b.download_button("JSON Export", json.dumps(_findings, indent=1), f"findings-{safe_job}-b{build_no}.json", "application/json", width="stretch")
+    safe = _df.map(lambda v: "'" + v if isinstance(v, str) and re.match(r"[=+\-@]", v) else v)
     c.download_button("CSV Export", safe.to_csv(index=False), f"findings-{safe_job}-b{build_no}.csv", "text/csv", width="stretch")
+
+
+
+if page == "User Management":
+    if _role != "admin":
+        st.error("Admin access required.")
+        st.stop()
+
+    import json as _json
+
+    st.markdown(
+        """
+        <style>
+          .um-hdr{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #1e293b}
+          .um-title{font-size:20px;font-weight:700;color:#f8fafc;margin:0}
+          .um-sub{font-size:12px;color:#94a3b8;margin-top:2px}
+          .um-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+          .um-kpi{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:12px 14px}
+          .um-kpi-l{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#94a3b8}
+          .um-kpi-v{font-size:22px;font-weight:700;color:#f8fafc;margin-top:4px;font-variant-numeric:tabular-nums}
+          .um-card{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:14px 16px;margin-bottom:12px}
+          .um-warn{background:#2b1116;border:1px solid #7f1d1d;border-radius:10px;padding:12px 14px;color:#fecaca;font-size:13px;margin-bottom:12px}
+        </style>
+        <div class="um-hdr">
+          <div>
+            <div class="um-title">Access &amp; User Management</div>
+            <div class="um-sub">SQLite RBAC · Role presets, job/page scoping, password rotation &amp; audit trail</div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with get_conn() as _conn:
+        _users = [dict(r) for r in _conn.execute(
+            "SELECT id, username, role, allowed_jobs_json, allowed_pages_json, is_active, last_login_at, updated_at FROM users ORDER BY id"
+        ).fetchall()]
+        _logs = [dict(r) for r in _conn.execute(
+            "SELECT created_at, actor, action, target_user, details FROM rbac_audit_log ORDER BY id DESC LIMIT 100"
+        ).fetchall()]
+
+    _total_u = len(_users)
+    _active_u = sum(1 for u in _users if int(u.get("is_active") or 0) == 1)
+    _admins_u = sum(1 for u in _users if u.get("role") == "admin")
+    _scoped_u = _total_u - _admins_u
+
+    st.markdown(
+        f"""
+        <div class="um-kpis">
+          <div class="um-kpi"><div class="um-kpi-l">Total Accounts</div><div class="um-kpi-v">{_total_u}</div></div>
+          <div class="um-kpi"><div class="um-kpi-l">Active</div><div class="um-kpi-v">{_active_u}</div></div>
+          <div class="um-kpi"><div class="um-kpi-l">Admins</div><div class="um-kpi-v">{_admins_u}</div></div>
+          <div class="um-kpi"><div class="um-kpi-l">Scoped Users</div><div class="um-kpi-v">{_scoped_u}</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    def _fmt_list(raw, all_label):
+        try:
+            arr = _json.loads(raw or "[]")
+        except Exception:
+            return str(raw or "-")
+        if "*" in arr:
+            return all_label
+        return ", ".join(str(x) for x in arr) if arr else "-"
+
+    _pretty_users = [
+        {
+            "User": u["username"],
+            "Role": u["role"],
+            "Status": "Active" if int(u.get("is_active") or 0) == 1 else "Disabled",
+            "Jobs": _fmt_list(u.get("allowed_jobs_json"), "All Jobs (*)"),
+            "Pages": _fmt_list(u.get("allowed_pages_json"), "All Pages"),
+            "Last Login": u.get("last_login_at") or "Never",
+            "Updated": u.get("updated_at") or "-",
+        }
+        for u in _users
+    ]
+    st.markdown('<div class="um-card">', unsafe_allow_html=True)
+    st.markdown("**Directory**")
+    st.dataframe(_pretty_users, width="stretch", hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    _job_choices = ["*"] + sorted(list(jobs_map.keys())) if "jobs_map" in globals() else ["*", "dfos-devn", "dfos-qa", "dfos-prod", "devsecops"]
+    _user_map = {u["username"]: u for u in _users}
+    for _u in _users:
+        try:
+            for _j in _json.loads(_u.get("allowed_jobs_json") or "[]"):
+                if _j and _j not in _job_choices:
+                    _job_choices.append(_j)
+        except Exception:
+            pass
+
+    _tab_edit, _tab_del, _tab_audit = st.tabs(["Create / Edit User", "Delete User", "Audit Log"])
+
+    with _tab_edit:
+        _preset = st.selectbox(
+            "Load existing account to edit / rotate password",
+            ["<new user>"] + list(_user_map.keys()),
+            key="rbac_prefill_user",
+        )
+        _row = _user_map.get(_preset, {})
+        _def_name = "" if _preset == "<new user>" else _preset
+        _def_role = _row.get("role", "viewer")
+        _def_active = bool(_row.get("is_active", 1))
+        try:
+            _def_jobs = [j for j in _json.loads(_row.get("allowed_jobs_json") or '["dfos-devn"]') if j in _job_choices] or ["dfos-devn"]
+        except Exception:
+            _def_jobs = ["dfos-devn"]
+        try:
+            _def_pages = [pg for pg in _json.loads(_row.get("allowed_pages_json") or '["Executive Overview","Findings Triage","Reports"]') if pg in ALL_PAGES] or ["Executive Overview"]
+        except Exception:
+            _def_pages = ["Executive Overview"]
+
+        with st.form("rbac_upsert_user"):
+            col_l, col_r = st.columns([1, 1.2], gap="large")
+            with col_l:
+                st.markdown("**Identity & Credentials**")
+                u_name = st.text_input("Username", value=_def_name, placeholder="e.g. qa_lead")
+                u_pass = st.text_input("Password", type="password", placeholder="Required for new user; blank keeps current")
+                u_role = st.selectbox(
+                    "Role",
+                    ["viewer", "editor", "admin"],
+                    index=["viewer", "editor", "admin"].index(_def_role),
+                    help="viewer: read-only · editor: triage/AI actions · admin: full console + RBAC",
+                )
+                u_active = st.toggle("Account Enabled", value=_def_active)
+            with col_r:
+                st.markdown("**Scope & Permissions**")
+                u_jobs = st.multiselect("Allowed Jobs (* = all jobs)", options=_job_choices, default=_def_jobs)
+                u_pages = st.multiselect("Allowed Pages", ALL_PAGES, default=_def_pages)
+
+            submitted_save = st.form_submit_button("Save Changes", type="primary")
+            if submitted_save:
+                jobs_list = ["*"] if "*" in u_jobs else (list(u_jobs) or ["dfos-devn"])
+                try:
+                    upsert_user(
+                        actor=_auth_user["username"],
+                        username=u_name,
+                        password=u_pass or None,
+                        role=u_role,
+                        jobs=jobs_list,
+                        pages=u_pages or ["Executive Overview"],
+                        is_active=1 if u_active else 0,
+                    )
+                    st.success(f"Saved '{u_name}' ({u_role})")
+                    st.rerun()
+                except Exception as _err:
+                    st.error(str(_err))
+
+    with _tab_del:
+        _candidates = [u for u in _user_map.keys() if u != _auth_user["username"]]
+        if not _candidates:
+            st.info("No secondary accounts available to remove.")
+        else:
+            st.markdown(
+                '<div class="um-warn">Deleting a user removes their credentials from <code>rbac.db</code> permanently and records a <code>DELETE_USER</code> audit entry. To temporarily block access, disable the account in <strong>Create / Edit User</strong>.</div>',
+                unsafe_allow_html=True,
+            )
+            with st.form("rbac_delete_user"):
+                _target = st.selectbox("Target Account", _candidates)
+                _trow = _user_map[_target]
+                st.caption(f"Role: `{_trow.get('role')}` · Jobs: `{_fmt_list(_trow.get('allowed_jobs_json'), 'All Jobs (*)')}` · Last Login: `{_trow.get('last_login_at') or 'Never'}`")
+                _confirm = st.checkbox(f"Confirm permanent deletion of '{_target}'")
+                if st.form_submit_button("Delete Account", type="primary"):
+                    if not _confirm:
+                        st.error("Check the confirmation box before deleting.")
+                    else:
+                        try:
+                            delete_user(actor=_auth_user["username"], username=_target)
+                            st.success(f"Deleted '{_target}'")
+                            st.rerun()
+                        except Exception as _err:
+                            st.error(str(_err))
+
+    with _tab_audit:
+        _actions = ["ALL"] + sorted({str(r.get("action") or "") for r in _logs if r.get("action")})
+        _act_filter = st.selectbox("Filter by Event", _actions, key="rbac_audit_filter")
+        _view_logs = _logs if _act_filter == "ALL" else [r for r in _logs if r.get("action") == _act_filter]
+        st.dataframe(_view_logs[:50], width="stretch", hide_index=True)
+
+
+st.markdown(
+    """
+    <style>
+      [data-testid="stHeader"],
+      [data-testid="stToolbar"],
+      [data-testid="stDecoration"],
+      .stAppDeployButton {
+        pointer-events: none !important;
+      }
+      [data-testid="stHeader"] button,
+      [data-testid="stToolbar"] button,
+      .block-container,
+      .block-container * {
+        pointer-events: auto;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      .logout-slot {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      .st-key-top_right_logout_btn button,
+      button[kind="secondary"]:has(p:only-child) {
+        background: #16a34a !important;
+        border: 1px solid #22c55e !important;
+        color: #f8fafc !important;
+        font-weight: 600 !important;
+        font-size: 12px !important;
+        line-height: 1.1 !important;
+        padding: 5px 12px !important;
+        min-height: 30px !important;
+        height: 30px !important;
+        width: auto !important;
+        border-radius: 7px !important;
+      }
+      .st-key-top_right_logout_btn button:hover {
+        background: #15803d !important;
+        border-color: #4ade80 !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
+        align-items: flex-start !important;
+      }
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
+        display: flex !important;
+        justify-content: flex-end !important;
+        padding-right: 0 !important;
+      }
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
+        gap: 14px !important;
+        column-gap: 14px !important;
+        align-items: flex-start !important;
+      }
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
+        display: flex !important;
+        justify-content: flex-end !important;
+        padding-right: 0 !important;
+      }
+      .logout-slot {
+        display: flex;
+        justify-content: flex-end;
+        width: 100%;
+        margin-right: 0 !important;
+        padding-left: 6px;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) {
+        gap: 16px !important;
+        column-gap: 16px !important;
+        align-items: flex-start !important;
+      }
+      [data-testid="stHorizontalBlock"]:has(.logout-slot) > div:last-child {
+        display: flex !important;
+        justify-content: flex-end !important;
+        padding-right: 0 !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      .st-key-top_right_logout_btn {
+        display: flex !important;
+        justify-content: flex-end !important;
+        width: 100% !important;
+      }
+      .st-key-top_right_logout_btn button {
+        transform: translateX(36px) !important;
+      }
+      .logout-slot {
+        overflow: visible !important;
+        margin-right: 0 !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      .panel:has(.cov-grid) {
+        width: 100% !important;
+      }
+      .cov-grid {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)) !important;
+        gap: 10px !important;
+        width: 100% !important;
+        padding-top: 6px !important;
+      }
+      .cov-grid .ent-row {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 10px !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        padding: 12px 14px !important;
+        margin: 0 !important;
+        border: 1px solid #1e293b !important;
+        border-bottom: 1px solid #1e293b !important;
+        border-radius: 8px !important;
+        background: #0b1324 !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+st.markdown(
+    """
+    <style>
+      [data-testid="stHorizontalBlock"]:has(.cov-grid) {
+        display: block !important;
+        width: 100% !important;
+      }
+      [data-testid="stHorizontalBlock"]:has(.cov-grid) > div {
+        width: 100% !important;
+        flex: 1 1 100% !important;
+        max-width: 100% !important;
+        margin-left: 0 !important;
+        padding-left: 0 !important;
+      }
+      .element-container:has(.cov-grid),
+      [data-testid="stMarkdownContainer"]:has(.cov-grid),
+      .panel:has(.cov-grid) {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin-left: 0 !important;
+      }
+      .cov-grid {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) !important;
+        gap: 10px !important;
+        width: 100% !important;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
