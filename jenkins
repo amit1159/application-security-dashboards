@@ -1,0 +1,83 @@
+post {
+    always {
+      script {
+        def branchName = env.BRANCH_NAME ?: env.GIT_BRANCH_NAME ?: env.GIT_BRANCH?.replaceFirst('^origin/', '') ?: 'main'
+        def jobName    = env.JOB_NAME ?: branchName
+        def dbName     = 'dfos-security.db'
+        def commitSha  = sh(script: 'git rev-parse HEAD 2>/dev/null || true', returnStdout: true).trim()
+        def buildStat  = currentBuild.currentResult ?: 'SUCCESS'
+
+        // Save build & all JSON/SARIF reports + SBOM inventory to the single unified SQLite DB
+        try {
+          withEnv([
+            "SQLITE_DB_NAME=${dbName}",
+            "SQLITE_BUILD_NAME=${jobName}",
+            "SQLITE_BRANCH=${branchName}",
+            "SQLITE_STATUS=${buildStat}",
+            "SQLITE_COMMIT=${commitSha}"
+          ]) {
+            sh '''
+              if [ -d "$REPORT_DIR" ]; then
+                python3 /opt/devsecops-ai/sqlite/save_to_sqlite.py \
+                  --workspace "$REPORT_DIR" \
+                  --db-name "$SQLITE_DB_NAME" \
+                  --build-name "$SQLITE_BUILD_NAME" \
+                  --branch "$SQLITE_BRANCH" \
+                  --build-number "$BUILD_NUMBER" \
+                  --status "$SQLITE_STATUS" \
+                  --commit "$SQLITE_COMMIT"
+
+                if [ -f /opt/jenkins-sqlite/import_sbom.py ]; then
+                  python3 /opt/devsecops-ai/sqlite/import_sbom.py \
+                    "/opt/jenkins-sqlite/dbs/${SQLITE_DB_NAME}" \
+                    "$SQLITE_BUILD_NAME" \
+                    "$BUILD_NUMBER" \
+                    "$REPORT_DIR" || true
+                fi
+              else
+                echo "REPORT_DIR not found: $REPORT_DIR - skipping SQLite save."
+              fi
+            '''
+          }
+        } catch (err) {
+          echo "SQLite save failed: ${err}"
+        }
+
+        // Sync deleted Jenkins jobs & keep single DB permissions clean
+        try {
+          withEnv(["SQLITE_DB_PATH=/opt/devsecops-ai/sqlite/dbs/${dbName}"]) {
+            sh '''
+              if [ -f /opt/devsecops-ai/sqlite/sync_deleted_jobs.py ]; then
+                python3 /opt/devsecops-ai/sqlite/sync_deleted_jobs.py || true
+              fi
+              chmod 664 /opt/devsecops-ai/sqlite/dbs/dfos-security.db 2>/dev/null || true
+            '''
+          }
+        } catch (err) {
+          echo "Post-sync failed: ${err}"
+        }
+
+        // Email notification
+        try {
+          def gate = fileExists('reports/sbom-gate-status.txt') ? readFile('reports/sbom-gate-status.txt').trim() : 'NOT RUN'
+          emailext(
+            to: 'amit.kumar@designx.in',
+            from: 'donotreply@designx.in',
+            subject: "DFOS Code Security [${jobName}] - Build #${env.BUILD_NUMBER} - ${buildStat}",
+            mimeType: 'text/html',
+            body: """
+              <p>Hi,</p>
+              <p>Static security scan for <b>${jobName} - Build #${env.BUILD_NUMBER}</b> (branch ${branchName}) finished: <b>${buildStat}</b></p>
+              <p><b>SBOM gate:</b> ${gate}</p>
+              <p><b>Report directory:</b> <code>${env.REPORT_DIR}</code> (latest: <code>${env.REPORT_ROOT}/latest</code>)</p>
+              <p>Scanners: Gitleaks, Semgrep (OWASP/CWE + taint), Psalm (cross-file taint), Retire.js, Trivy, Syft, EPSS/KEV.</p>
+              <p>- Jenkins</p>
+            """
+          )
+        } catch (err) {
+          echo "Email failed: ${err}"
+        }
+      }
+    }
+  }
+}
